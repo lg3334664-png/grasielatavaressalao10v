@@ -672,7 +672,6 @@
         const JSONBIN_ID = '6b2425a526847e55ce60c6cd';
         const JSONBIN_KEY = '$2a$10$jt1xdiyoWKP87fFuEDDWiuDKqRVV4uQKTWOwWW0Ip6SOrzNbkO1ge';
         const JSONBIN_URL = `https://api.jsonbin.io/v3/b/${JSONBIN_ID}`;
-        const NTFY_TOPIC = 'salao-grasiela-agendamentos-37';
         let isCloudReady = false;
     </script>
     <script>
@@ -783,7 +782,7 @@
                 }
                 if (manual) showToast('Não foi possível conectar à nuvem agora.', 'error');
             }
-        }
+        };
 
         async function saveCloudState() {
             saveLocalState();
@@ -1197,29 +1196,6 @@
                 // Monta detalhes na tela de confirmação
                 const formattedDate = formatDateBR(selectedDate);
 
-                // Envia notificação instantânea para o celular via ntfy.sh
-                try {
-                    const notifyLines = [
-                        `Cliente: ${clientName}`,
-                        `Telefone: ${clientPhone}`,
-                        `Serviço(s): ${serviceNames.join(', ')}`,
-                        `Data: ${formattedDate} às ${selectedTime}`,
-                    ];
-                    if (notes) notifyLines.push(`Obs: ${notes}`);
-
-                    fetch(`https://ntfy.sh/${NTFY_TOPIC}`, {
-                        method: 'POST',
-                        headers: {
-                            'Title': 'Novo Agendamento - Salao da Grasiela',
-                            'Priority': 'high',
-                            'Tags': 'calendar,sparkles'
-                        },
-                        body: notifyLines.join('\n')
-                    }).catch(err => console.warn('Aviso: falha ao enviar notificação ntfy:', err));
-                } catch (err) {
-                    console.warn('Aviso: erro ao disparar ntfy:', err);
-                }
-
                 document.getElementById('confirmation-details').innerHTML = `
                     <div class="flex justify-between gap-2"><span class="text-charcoal-700/70">Cliente:</span><span class="font-semibold text-charcoal-900">${escapeHtml(clientName)}</span></div>
                     <div class="flex justify-between gap-2"><span class="text-charcoal-700/70">Telefone:</span><span class="font-semibold text-charcoal-900">${escapeHtml(clientPhone)}</span></div>
@@ -1399,4 +1375,214 @@
                 return `
                     <tr class="hover:bg-champagne-50/50 transition-colors">
                         <td class="px-5 py-4 whitespace-nowrap">
-                            <span class="font-semibold text-charcoal-900 block">${formatDateBR(a.date)}
+                            <span class="font-semibold text-charcoal-900 block">${formatDateBR(a.date)}</span>
+                            <span class="text-xs text-rosegold-600 font-semibold">${escapeHtml(a.time)}</span>
+                        </td>
+                        <td class="px-5 py-4">
+                            <span class="font-semibold text-charcoal-900 block">${escapeHtml(a.clientName)}</span>
+                            <div class="flex items-center gap-2 mt-0.5">
+                                <span class="text-xs text-charcoal-700/80">${escapeHtml(a.clientPhone)}</span>
+                                ${waHref ? `<a href="${waHref}" target="_blank" rel="noopener noreferrer" class="text-[11px] text-emerald-600 hover:underline font-medium">WhatsApp</a>` : ''}
+                            </div>
+                            ${a.notes ? `<p class="text-xs text-charcoal-700/70 italic mt-1">"${escapeHtml(a.notes)}"</p>` : ''}
+                        </td>
+                        <td class="px-5 py-4 text-xs sm:text-sm text-charcoal-800 max-w-xs">${escapeHtml(servicesText)}</td>
+                        <td class="px-5 py-4 whitespace-nowrap">
+                            <select onchange="updateBookingStatus('${a.id}', this.value)"
+                                class="px-3 py-1.5 rounded-full text-xs font-semibold border outline-none cursor-pointer ${badgeClass}">
+                                ${['Pendente', 'Confirmado', 'Concluído', 'Cancelado'].map(st =>
+                                    `<option value="${st}" ${a.status === st ? 'selected' : ''}>${st}</option>`
+                                ).join('')}
+                            </select>
+                        </td>
+                        <td class="px-5 py-4 text-right whitespace-nowrap">
+                            <button type="button" onclick="deleteBooking('${a.id}')" title="Excluir agendamento"
+                                class="p-2 rounded-xl text-rose-600 hover:bg-rose-50 transition-colors">
+                                <i class="ph ph-trash text-lg"></i>
+                            </button>
+                        </td>
+                    </tr>
+                `;
+            }).join('');
+        }
+
+        window.updateBookingStatus = async function(id, newStatus) {
+            try {
+                const item = window.appState.appointments.find(a => a.id === id);
+                if (item) item.status = newStatus;
+                await saveCloudState();
+                renderAdminAgenda();
+                if (window.appState.selectedTime && isSlotBusy(window.appState.selectedDate, window.appState.selectedTime)) {
+                    window.appState.selectedTime = null;
+                    renderSummary();
+                }
+                renderTimeSlots();
+                showToast(`Status alterado para ${newStatus}.`);
+            } catch (err) {
+                console.error('Erro ao atualizar status:', err);
+                showToast('Erro ao atualizar status na nuvem.', 'error');
+            }
+        };
+
+        window.deleteBooking = async function(id) {
+            try {
+                window.appState.appointments = window.appState.appointments.filter(a => a.id !== id);
+                await saveCloudState();
+                renderAdminAgenda();
+                if (window.appState.selectedTime && isSlotBusy(window.appState.selectedDate, window.appState.selectedTime)) {
+                    window.appState.selectedTime = null;
+                    renderSummary();
+                }
+                renderTimeSlots();
+                showToast('Agendamento removido.');
+            } catch (err) {
+                console.error('Erro ao remover agendamento:', err);
+                showToast('Erro ao remover agendamento na nuvem.', 'error');
+            }
+        };
+
+        /* -------------------- ADMIN: BLOQUEIOS -------------------- */
+        function populateBlockTimes() {
+            const select = document.getElementById('block-time');
+            if (!select) return;
+            const slots = generateTimeSlots(document.getElementById('block-date')?.value || todayStr);
+            const fallbackSlots = slots.length ? slots : generateTimeSlots('2026-12-18');
+            select.innerHTML = `<option value="ALL">Dia inteiro (Folga)</option>` +
+                fallbackSlots.map(t => `<option value="${t}">${t}</option>`).join('');
+        }
+
+        window.handleAddBlock = async function(e) {
+            e.preventDefault();
+            const date = document.getElementById('block-date').value;
+            const time = document.getElementById('block-time').value;
+            const reason = document.getElementById('block-reason').value.trim();
+
+            if (!date) {
+                showToast('Selecione uma data para bloquear.', 'error');
+                return;
+            }
+
+            const newBlock = { date, time, reason, createdAt: new Date().toISOString() };
+
+            try {
+                window.appState.blocks.push({ id: `blk-${Date.now()}`, ...newBlock });
+                window.appState.blocks.sort((a, b) => a.date.localeCompare(b.date));
+                await saveCloudState();
+                renderCalendar();
+                renderTimeSlots();
+                renderAdminBlocks();
+                if (window.appState.selectedTime && isSlotBusy(window.appState.selectedDate, window.appState.selectedTime)) {
+                    window.appState.selectedTime = null;
+                    renderSummary();
+                }
+                document.getElementById('block-reason').value = '';
+                showToast('Bloqueio adicionado à agenda.');
+            } catch (err) {
+                console.error('Erro ao adicionar bloqueio:', err);
+                showToast('Não foi possível salvar o bloqueio na nuvem.', 'error');
+            }
+        };
+
+        function renderAdminBlocks() {
+            const listEl = document.getElementById('admin-blocks-list');
+            const blocks = window.appState.blocks || [];
+            if (blocks.length === 0) {
+                listEl.innerHTML = `<p class="text-sm text-charcoal-700/70 italic">Nenhum bloqueio ativo no momento.</p>`;
+                return;
+            }
+
+            listEl.innerHTML = blocks.map(b => `
+                <div class="flex items-center justify-between gap-3 p-3.5 rounded-2xl bg-champagne-50 border border-champagne-200">
+                    <div>
+                        <p class="text-sm font-semibold text-charcoal-900">
+                            ${formatDateBR(b.date)} · <span class="text-rosegold-600">${b.time === 'ALL' ? 'Dia inteiro' : escapeHtml(b.time)}</span>
+                        </p>
+                        ${b.reason ? `<p class="text-xs text-charcoal-700/80 mt-0.5">${escapeHtml(b.reason)}</p>` : ''}
+                    </div>
+                    <button type="button" onclick="deleteBlock('${b.id}')" title="Remover bloqueio"
+                        class="p-2 rounded-xl text-rose-600 hover:bg-rose-50 transition-colors shrink-0">
+                        <i class="ph ph-trash text-lg"></i>
+                    </button>
+                </div>
+            `).join('');
+        }
+
+        window.deleteBlock = async function(id) {
+            try {
+                window.appState.blocks = window.appState.blocks.filter(b => b.id !== id);
+                await saveCloudState();
+                renderCalendar();
+                renderTimeSlots();
+                renderAdminBlocks();
+                showToast('Bloqueio removido.');
+            } catch (err) {
+                console.error('Erro ao remover bloqueio:', err);
+                showToast('Erro ao remover bloqueio na nuvem.', 'error');
+            }
+        };
+
+        /* -------------------- ADMIN: CONFIGURAÇÕES -------------------- */
+        window.handleSaveSettings = async function(e) {
+            e.preventDefault();
+            const updated = {
+                salonName: document.getElementById('cfg-salon-name').value.trim() || 'Salão da Grasiela',
+                address: document.getElementById('cfg-address').value.trim(),
+                mapsUrl: document.getElementById('cfg-maps-url').value.trim(),
+                whatsapp: document.getElementById('cfg-whatsapp').value.trim().replace(/\D/g, ''),
+                weekdayOpen: document.getElementById('cfg-weekday-open').value || '13:00',
+                weekdayClose: document.getElementById('cfg-weekday-close').value || '20:00',
+                satOpen: document.getElementById('cfg-sat-open').value || '07:00',
+                satClose: document.getElementById('cfg-sat-close').value || '18:00',
+                interval: Number(document.getElementById('cfg-interval').value) || 30,
+                adminPin: document.getElementById('cfg-pin').value.trim() || '1517'
+            };
+
+            window.appState.settings = { ...window.appState.settings, ...updated };
+            applySettingsUI();
+            renderTimeSlots();
+            populateBlockTimes();
+
+            try {
+                await saveCloudState();
+                showToast('Configurações salvas e sincronizadas!');
+            } catch (err) {
+                console.error('Erro ao salvar configurações:', err);
+                showToast('Configurações aplicadas localmente, mas houve erro ao sincronizar.', 'error');
+            }
+        };
+
+        /* -------------------- INICIALIZAÇÃO -------------------- */
+        document.addEventListener('DOMContentLoaded', () => {
+            const blockDateInput = document.getElementById('block-date');
+            if (blockDateInput) {
+                blockDateInput.value = todayStr;
+                blockDateInput.addEventListener('change', populateBlockTimes);
+            }
+
+            applySettingsUI();
+            renderServices();
+            renderCalendar();
+            renderTimeSlots();
+            renderSummary();
+            populateBlockTimes();
+            renderAdminAgenda();
+            renderAdminBlocks();
+            loadCloudState();
+
+            // Atualiza automaticamente com a nuvem a cada 20 segundos
+            setInterval(() => {
+                loadCloudState(true);
+            }, 20000);
+
+            // Reavalia horários passados no dia atual a cada 1 minuto
+            setInterval(() => {
+                if (window.appState.selectedTime && isSlotBusy(window.appState.selectedDate, window.appState.selectedTime)) {
+                    window.appState.selectedTime = null;
+                    renderSummary();
+                }
+                renderTimeSlots();
+            }, 60000);
+        });
+    </script>
+</body>
+</html>
